@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: swasthiq-clinic-agent-api
+    runtime: docker
+    branch: deploy-ready
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: PYTHONUNBUFFERED
+        value: "1"
