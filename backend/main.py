@@ -20,7 +20,10 @@ CLINIC_PATH = ROOT / "clinic.json"
 app = FastAPI(title="Sunrise Clinic Front Desk Agent", version="1.0.0")
 allowed_origins = [
     origin.strip()
-    for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:5173").split(",")
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,https://swasthiq-clinic-front-desk-agent-psi.vercel.app",
+    ).split(",")
     if origin.strip()
 ]
 app.add_middleware(
@@ -113,6 +116,26 @@ def extract_latest_date(turns: list[str], today: Date) -> Optional[str]:
             d=int(m.group(1))
             try: found.append((idx,m.start(),Date(today.year,today.month,d).isoformat()))
             except ValueError: pass
+
+        # Also accept explicit English dates such as "8 October" and "October 8".
+        month_numbers = {
+            "jan": 1, "january": 1, "feb": 2, "february": 2,
+            "mar": 3, "march": 3, "apr": 4, "april": 4,
+            "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+            "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+            "oct": 10, "october": 10, "nov": 11, "november": 11,
+            "dec": 12, "december": 12,
+        }
+        month_pattern = r"\b(?:(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(month_numbers) + r")|(" + "|".join(month_numbers) + r")\s+(\d{1,2})(?:st|nd|rd|th)?)\b"
+        for m in re.finditer(month_pattern, low):
+            day = int(m.group(1) or m.group(4))
+            month_name = m.group(2) or m.group(3)
+            try:
+                explicit_date = Date(today.year, month_numbers[month_name], day).isoformat()
+                found.append((idx, m.start(), explicit_date))
+            except ValueError:
+                pass
+
         for name,wd in DAY_NAMES.items():
             for m in re.finditer(rf"\b{re.escape(name)}\b",low):
                 delta=(wd-today.weekday())%7
@@ -162,15 +185,37 @@ def caller_identity(turns: list[str]) -> tuple[Optional[str],Optional[str]]:
     text=" ".join(turns)
     phones=re.findall(r"\b\d{10}\b",text)
     phone=phones[-1] if phones else None
-    # Match a full patient name appearing in any turn, choosing the latest occurrence.
-    state=load_state()
+
+    # Normalize punctuation so variants such as "R.K. Sharma" and "R. K. Sharma"
+    # are compared consistently. Never choose the last name when multiple patient
+    # identities are mentioned: that turns an explicit ambiguity into a false match.
+    normalized_text=re.sub(r"[^a-z0-9]", "", text.lower())
     hits=[]
-    low=text.lower()
-    for p in state["patients"]:
-        if p["name"].lower() in low:
-            hits.append((low.rfind(p["name"].lower()),p["name"],p["id"]))
-    name=sorted(hits)[-1][1] if hits else None
+    for patient in load_state()["patients"]:
+        normalized_name=re.sub(r"[^a-z0-9]", "", patient["name"].lower())
+        if normalized_name and normalized_name in normalized_text:
+            hits.append(patient)
+
+    unique_hits={patient["id"]:patient for patient in hits}
+    name=next(iter(unique_hits.values()))["name"] if len(unique_hits)==1 else None
     return name,phone
+
+
+def resolve_caller_id(state: dict[str, Any], name: Optional[str], phone: Optional[str]) -> Optional[str]:
+    """Resolve the caller independently from the patient whose appointment is targeted."""
+    if name:
+        matches=[p for p in state["patients"] if p["name"].lower()==name.lower()]
+        if len(matches)!=1:
+            return None
+        # When both identifiers are supplied they must describe the same patient.
+        if phone and matches[0]["phone"]!=phone:
+            return None
+        return matches[0]["id"]
+
+    if phone:
+        matches=[p for p in state["patients"] if p["phone"]==phone]
+        return matches[0]["id"] if len(matches)==1 else None
+    return None
 
 
 def name_hint(turns: list[str]) -> Optional[str]:
@@ -341,6 +386,12 @@ def infer_action(text:str)->str:
     if re.search(r"\bcancel\b|\bcancel kar|cancel karna|cancel kar do|radd",t): return "cancel"
     if re.search(r"resched|shift|move|change.*appointment|use .* karwana",t) and re.search(r"appointment|aaj ka",t): return "reschedule"
     if re.search(r"appointment|slot|milna|dikhana|doctor ke paas|doctor.*saath|dr\.?\s*(rao|sethi).*\b(ke paas|se mil|ke saath)",t): return "book"
+    # Some callers state the patient, doctor, and desired date without saying
+    # the word appointment (for example, a family member is named for a doctor).
+    # Treat that as booking intent when a doctor and a patient/visit phrase
+    # are both present; do not abandon a clearly implied booking request.
+    if re.search(r"\bdr\.?\s*(rao|sethi)\b",t) and re.search(r"\b(ke liye|dikhana|milna|consult|visit|aana)\b",t):
+        return "book"
     return "none"
 
 
@@ -372,7 +423,7 @@ def run_agent(req:RunRequest)->dict:
         today=Date.fromisoformat(req.today)
     except ValueError: raise HTTPException(400,"today must be YYYY-MM-DD")
     if not isinstance(req.turns,list) or not all(isinstance(x,str) for x in req.turns): raise HTTPException(400,"turns must be an array of strings")
-    state=load_state(); tools=Tools(state); calls=[]; patient_id=None; appointment_id=None
+    state=load_state(); tools=Tools(state); calls=[]; patient_id=None; caller_patient_id=None; appointment_id=None
     all_text="\n".join(req.turns)
     # Hard safety gate has priority over every booking operation, even if it appears late in the call.
     reasons=[clinical_reason(t) for t in req.turns]
@@ -433,32 +484,62 @@ def run_agent(req:RunRequest)->dict:
         calls.append({"name":"escalate_to_human","arguments":{"reason":"out_of_scope","detail":"patient identity could not be resolved from the conversation"}})
         return response(req,calls,"escalated","out_of_scope",None,None,state,started)
 
-    # Choose exact caller from phone/name, never from a partial surname. Guardian can resolve a target by first name.
-    exact=[p for p in candidates if caller_phone and p["phone"]==caller_phone]
-    if caller_name: exact=[p for p in exact if p["name"].lower()==caller_name.lower()] or exact
+    # Resolve the caller as their own patient record first. If the request targets a
+    # dependent, keep caller_patient_id separate from patient_id and verify the
+    # guardian_of relationship before allowing any appointment mutation.
+    caller_patient_id=resolve_caller_id(state,caller_name,caller_phone)
+
     if target_hint:
         target=[p for p in candidates if p["name"].lower().startswith(target_hint.lower())]
-        if len(target)==1:
-            # Identify guardian as exact non-target candidate sharing phone/name.
-            target_p=target[0]
-            guardians=[p for p in state["patients"] if target_p["id"] in p.get("guardian_of",[]) and ((caller_phone and p["phone"]==caller_phone) or (caller_name and p["name"].lower()==caller_name.lower()))]
-            if guardians: patient_id=target_p["id"]
-            else:
-                # The caller's phone may be shared by sibling children; target name disambiguates the patient.
-                patient_id=target_p["id"]
-        elif len(target)>1: patient_id=None
-    elif len(exact)==1: patient_id=exact[0]["id"]
-    elif len(candidates)==1: patient_id=candidates[0]["id"]
+        if len(target)>1:
+            r=tools.escalate_to_human("ambiguous_patient","target patient name matches multiple records")
+            calls.append({"name":"escalate_to_human","arguments":{"reason":"ambiguous_patient","detail":"target patient name matches multiple records"}})
+            return response(req,calls,"escalated","ambiguous_patient",None,None,state,started)
+        if not target:
+            r=tools.escalate_to_human("ambiguous_patient","target patient could not be uniquely resolved")
+            calls.append({"name":"escalate_to_human","arguments":{"reason":"ambiguous_patient","detail":"target patient could not be uniquely resolved"}})
+            return response(req,calls,"escalated","ambiguous_patient",None,None,state,started)
 
-    if not patient_id:
-        r=tools.escalate_to_human("ambiguous_patient","lookup returned multiple possible patient records")
-        calls.append({"name":"escalate_to_human","arguments":{"reason":"ambiguous_patient","detail":"lookup returned multiple possible patient records"}})
+        target_patient=target[0]
+        # A shared phone may identify a family group. It can identify the guardian
+        # only when exactly one guardian of this target has that phone and no
+        # conflicting caller name was supplied.
+        if caller_patient_id:
+            guardians=[p for p in state["patients"] if p["id"]==caller_patient_id and target_patient["id"] in p.get("guardian_of",[])]
+        elif caller_name is None and caller_phone:
+            guardians=[p for p in state["patients"] if target_patient["id"] in p.get("guardian_of",[]) and p["phone"]==caller_phone]
+        else:
+            guardians=[]
+
+        if len(guardians)==1:
+            caller_patient_id=guardians[0]["id"]
+            patient_id=target_patient["id"]
+        elif len(guardians)>1:
+            r=tools.escalate_to_human("ambiguous_patient","multiple guardians match the caller details")
+            calls.append({"name":"escalate_to_human","arguments":{"reason":"ambiguous_patient","detail":"multiple guardians match the caller details"}})
+            return response(req,calls,"escalated","ambiguous_patient",None,None,state,started)
+        else:
+            r=tools.escalate_to_human("not_authorised","caller is not a verified guardian for the requested patient")
+            calls.append({"name":"escalate_to_human","arguments":{"reason":"not_authorised","detail":"caller is not a verified guardian for the requested patient"}})
+            return response(req,calls,"escalated","not_authorised",None,None,state,started)
+
+    elif caller_patient_id and any(p["id"]==caller_patient_id for p in candidates):
+        patient_id=caller_patient_id
+    elif not caller_name and not caller_phone and len(candidates)==1:
+        # A single exact lookup result is still unambiguous when the caller has
+        # supplied only a unique patient name fragment.
+        patient_id=candidates[0]["id"]
+        caller_patient_id=patient_id
+
+    if not patient_id or not caller_patient_id:
+        r=tools.escalate_to_human("ambiguous_patient","caller identity or patient record could not be resolved unambiguously")
+        calls.append({"name":"escalate_to_human","arguments":{"reason":"ambiguous_patient","detail":"caller identity or patient record could not be resolved unambiguously"}})
         return response(req,calls,"escalated","ambiguous_patient",None,None,state,started)
 
     if action=="cancel":
         # For cancellation, default to today when no explicit date is supplied.
         old_date=date_value or today.isoformat()
-        args={"patient_id":patient_id,"date":old_date,"caller_id":(caller_phone and next((p["id"] for p in state["patients"] if p["phone"]==caller_phone and (not caller_name or p["name"].lower()==caller_name.lower())),None))}
+        args={"patient_id":patient_id,"date":old_date,"caller_id":caller_patient_id}
         if did: args["doctor_id"]=did
         try:
             out=tools.cancel_appointment(**{k:v for k,v in args.items() if v is not None})
@@ -484,7 +565,7 @@ def run_agent(req:RunRequest)->dict:
         args={"patient_id":patient_id,"new_date":new_date,"new_start":tm}
         if did: args["doctor_id"]=did
         if old_date: args["old_date"]=old_date
-        args["caller_id"]=next((p["id"] for p in state["patients"] if p["id"]==patient_id and ((caller_phone and p["phone"]==caller_phone) or (caller_name and p["name"].lower()==caller_name.lower()) or patient_id in p.get("guardian_of",[]))),None)
+        args["caller_id"]=caller_patient_id
         try: out=tools.reschedule_appointment(**{k:v for k,v in args.items() if v is not None})
         except ToolError:
             return response(req,calls,"abandoned",None,None,None,state,started)
@@ -503,7 +584,7 @@ def run_agent(req:RunRequest)->dict:
     slot=choose_slot(search["slots"],tm,pref)
     if not slot:
         return response(req,calls,"abandoned",None,patient_id,None,state,started)
-    caller_id=next((p["id"] for p in state["patients"] if p["id"]==patient_id and ((caller_phone and p["phone"]==caller_phone) or (caller_name and p["name"].lower()==caller_name.lower()) or patient_id in p.get("guardian_of",[]))),None)
+    caller_id=caller_patient_id
     args={"patient_id":patient_id,"doctor_id":did,"date":date_value,"start":slot["start"]}
     if caller_id: args["caller_id"]=caller_id
     try:
