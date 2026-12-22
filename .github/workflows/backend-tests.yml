@@ -1,0 +1,49 @@
+name: Backend regression tests
+
+on:
+  push:
+    branches: [fix-identity-safety]
+    paths:
+      - "backend/**"
+      - "tests/**"
+      - "conversations/**"
+      - "adversarial/**"
+      - "clinic.json"
+      - "runner.py"
+      - "backend/requirements.txt"
+      - ".github/workflows/backend-tests.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "tests/**"
+      - "conversations/**"
+      - "adversarial/**"
+      - "clinic.json"
+      - "runner.py"
+      - "backend/requirements.txt"
+      - ".github/workflows/backend-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+      - name: Run unit and scenario regression tests
+        run: pytest -q
+      - name: Check canonical conversation contract and determinism
+        run: python runner.py --repeat 3
+      - name: Check adversarial conversation contract and determinism
+        run: python runner.py --dir adversarial --out results_adversarial --repeat 3
