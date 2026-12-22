@@ -363,6 +363,12 @@ def infer_action(text:str)->str:
     if re.search(r"\bcancel\b|\bcancel kar|cancel karna|cancel kar do|radd",t): return "cancel"
     if re.search(r"resched|shift|move|change.*appointment|use .* karwana",t) and re.search(r"appointment|aaj ka",t): return "reschedule"
     if re.search(r"appointment|slot|milna|dikhana|doctor ke paas|doctor.*saath|dr\.?\s*(rao|sethi).*\b(ke paas|se mil|ke saath)",t): return "book"
+    # Some callers state the patient, doctor, and desired date without saying
+    # the word appointment (for example, a family member is named for a doctor).
+    # Treat that as booking intent when a doctor and a patient/visit phrase
+    # are both present; do not abandon a clearly implied booking request.
+    if re.search(r"\bdr\.?\s*(rao|sethi)\b",t) and re.search(r"\b(ke liye|dikhana|milna|consult|visit|aana)\b",t):
+        return "book"
     return "none"
 
 
