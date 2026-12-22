@@ -180,11 +180,11 @@ function Metric({ icon, number, label, note, tone }) {
   return <div className="metric-card"><div className={'metric-icon ' + tone}><Icon name={icon} size={18}/></div><div className="metric-number">{number}</div><strong>{label}</strong><small>{note}</small></div>;
 }
 
-function Studio({ apiState }) {
+function Studio({ apiState, initialScenario = 'booking' }) {
   const [conversationId, setConversationId] = useState(() => 'swx_' + Math.random().toString(36).slice(2, 8));
   const [referenceDate, setReferenceDate] = useState(DEMO_DATE);
-  const [turns, setTurns] = useState([...scenarios.booking.turns]);
-  const [selectedScenario, setSelectedScenario] = useState('booking');
+  const [selectedScenario, setSelectedScenario] = useState(initialScenario);
+  const [turns, setTurns] = useState([...scenarios[initialScenario].turns]);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -332,6 +332,7 @@ function Handoffs({ onLoadScenario }) {
 
 function App() {
   const [page, setPage] = useState('overview');
+  const [studioScenario, setStudioScenario] = useState('booking');
   const [apiState, setApiState] = useState('checking');
 
   useEffect(() => {
@@ -351,9 +352,8 @@ function App() {
   }, []);
 
   function loadScenario(key) {
-    window.__SWASTHIQ_SCENARIO__ = key;
+    setStudioScenario(key);
     setPage('studio');
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent('swx-load-scenario', { detail: key })), 0);
   }
 
   return <div className="app-shell">
@@ -361,7 +361,7 @@ function App() {
     <div className="main-shell">
       <Topbar page={page} apiState={apiState}/>
       {page === 'overview' && <Overview apiState={apiState} onOpenStudio={() => setPage('studio')} onLoadScenario={loadScenario}/>}
-      {page === 'studio' && <Studio apiState={apiState} key="studio"/>}
+      {page === 'studio' && <Studio apiState={apiState} initialScenario={studioScenario} key={studioScenario}/ >}
       {page === 'handoffs' && <Handoffs onLoadScenario={loadScenario}/>}
     </div>
   </div>;
