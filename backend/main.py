@@ -20,7 +20,10 @@ CLINIC_PATH = ROOT / "clinic.json"
 app = FastAPI(title="Sunrise Clinic Front Desk Agent", version="1.0.0")
 allowed_origins = [
     origin.strip()
-    for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:5173").split(",")
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,https://swasthiq-clinic-front-desk-agent-psi.vercel.app",
+    ).split(",")
     if origin.strip()
 ]
 app.add_middleware(
