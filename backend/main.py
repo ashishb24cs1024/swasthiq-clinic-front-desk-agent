@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import json
 import re
 import threading
@@ -17,9 +18,17 @@ ROOT = Path(__file__).resolve().parent.parent
 CLINIC_PATH = ROOT / "clinic.json"
 
 app = FastAPI(title="Sunrise Clinic Front Desk Agent", version="1.0.0")
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv("FRONTEND_ORIGINS", "http://localhost:5173").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # The lock protects the short critical section used for a concurrent slot reservation.
