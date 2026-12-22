@@ -361,7 +361,7 @@ function App() {
     <div className="main-shell">
       <Topbar page={page} apiState={apiState}/>
       {page === 'overview' && <Overview apiState={apiState} onOpenStudio={() => setPage('studio')} onLoadScenario={loadScenario}/>}
-      {page === 'studio' && <Studio apiState={apiState} initialScenario={studioScenario} key={studioScenario}/ >}
+      {page === 'studio' && <Studio apiState={apiState} initialScenario={studioScenario} key={studioScenario}/>}
       {page === 'handoffs' && <Handoffs onLoadScenario={loadScenario}/>}
     </div>
   </div>;
