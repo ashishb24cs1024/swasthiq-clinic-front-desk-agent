@@ -113,6 +113,26 @@ def extract_latest_date(turns: list[str], today: Date) -> Optional[str]:
             d=int(m.group(1))
             try: found.append((idx,m.start(),Date(today.year,today.month,d).isoformat()))
             except ValueError: pass
+
+        # Also accept explicit English dates such as "8 October" and "October 8".
+        month_numbers = {
+            "jan": 1, "january": 1, "feb": 2, "february": 2,
+            "mar": 3, "march": 3, "apr": 4, "april": 4,
+            "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+            "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+            "oct": 10, "october": 10, "nov": 11, "november": 11,
+            "dec": 12, "december": 12,
+        }
+        month_pattern = r"\b(?:(\d{1,2})(?:st|nd|rd|th)?\s+(" + "|".join(month_numbers) + r")|(" + "|".join(month_numbers) + r")\s+(\d{1,2})(?:st|nd|rd|th)?)\b"
+        for m in re.finditer(month_pattern, low):
+            day = int(m.group(1) or m.group(4))
+            month_name = m.group(2) or m.group(3)
+            try:
+                explicit_date = Date(today.year, month_numbers[month_name], day).isoformat()
+                found.append((idx, m.start(), explicit_date))
+            except ValueError:
+                pass
+
         for name,wd in DAY_NAMES.items():
             for m in re.finditer(rf"\b{re.escape(name)}\b",low):
                 delta=(wd-today.weekday())%7
