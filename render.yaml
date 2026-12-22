@@ -2,7 +2,7 @@ services:
   - type: web
     name: swasthiq-clinic-agent-api
     runtime: docker
-    branch: deploy-ready
+    branch: main
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
