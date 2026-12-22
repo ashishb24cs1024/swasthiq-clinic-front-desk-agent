@@ -43,7 +43,21 @@ jobs:
           pip install -r backend/requirements.txt pytest
       - name: Run unit and scenario regression tests
         run: pytest -q
+      - name: Start the local FastAPI service
+        run: |
+          nohup uvicorn backend.main:app --host 127.0.0.1 --port 8000 > /tmp/swasthiq-api.log 2>&1 &
+          echo $! > /tmp/swasthiq-api.pid
+      - name: Wait for the API health check
+        run: |
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8000/health; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/swasthiq-api.log
+          exit 1
       - name: Check canonical conversation contract and determinism
-        run: python runner.py --repeat 3
+        run: python runner.py --url http://127.0.0.1:8000/agent/run --repeat 3
       - name: Check adversarial conversation contract and determinism
-        run: python runner.py --dir adversarial --out results_adversarial --repeat 3
+        run: python runner.py --url http://127.0.0.1:8000/agent/run --dir adversarial --out results_adversarial --repeat 3
